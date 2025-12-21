@@ -161,11 +161,16 @@ fn downloadFile(allocator: mem.Allocator) !void {
         return error.DownloadFailed;
     }
 
+    if (body.items.len == 0) {
+        std.debug.print("Downloaded file is empty!\n", .{});
+        return error.DownloadFailed;
+    }
+
     const file = try fs_lib.cwd().createFile(FILENAME, .{});
     defer file.close();
 
     try file.writeAll(body.items);
-    std.debug.print("Téléchargement terminé.\n", .{});
+    std.debug.print("Téléchargement terminé. Taille: {} octets\n", .{body.items.len});
 }
 
 // --- MAIN ---
@@ -180,8 +185,10 @@ pub fn main() !void {
     var file = try fs_lib.cwd().openFile(FILENAME, .{});
     defer file.close();
 
-    var bufi: [4096]u8 = undefined; // any size you like
-    var in_stream = file.reader(&bufi);
+    var reader_buf: [4096]u8 = undefined;
+    var reader_pos: usize = 0;
+    var reader_end: usize = 0;
+    var line_buf: [4096]u8 = undefined;
 
     var raw_nouns = std.StringHashMap(void).init(allocator);
     var raw_verbs = std.StringHashMap(void).init(allocator);
@@ -189,7 +196,31 @@ pub fn main() !void {
 
     std.debug.print("Lecture du fichier...\n", .{});
 
-    while (try in_stream.interface.takeDelimiter('\n')) |line| {
+    while (true) {
+        var line_len: usize = 0;
+        var eof = false;
+        while (line_len < line_buf.len) {
+            if (reader_pos >= reader_end) {
+                const n = try file.read(&reader_buf);
+                if (n == 0) {
+                    eof = true;
+                    break;
+                }
+                reader_end = n;
+                reader_pos = 0;
+            }
+
+            const b = reader_buf[reader_pos];
+            reader_pos += 1;
+
+            if (b == '\n') break;
+            line_buf[line_len] = b;
+            line_len += 1;
+        }
+
+        if (line_len == 0 and eof) break;
+
+        const line = line_buf[0..line_len];
         var it = mem.splitScalar(u8, mem.trim(u8, line, "\r"), '\t');
 
         const word_opt = it.next();
@@ -277,5 +308,10 @@ pub fn main() !void {
         .adjectives = final_adjs.items,
     };
 
-    try json.Stringify.encodeJsonString(json.Stringify.jsonStringify(final_data), .{ .whitespace = .indent_1 }, output_file.writer());
+    var write_buf: [4096]u8 = undefined;
+    var file_writer = output_file.writer(&write_buf);
+    _ = &file_writer;
+    var writer_interface = file_writer.interface;
+    try json.Stringify.value(final_data, .{ .whitespace = .indent_2 }, &writer_interface);
+    try writer_interface.flush();
 }
